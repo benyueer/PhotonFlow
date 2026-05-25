@@ -1,5 +1,7 @@
 use img_full::data::document::{AdjustmentStack, Exposure, WhiteBalance};
 use img_full::data::history::{History, HistoryAction};
+use img_full::engine::adjustments::exposure::ExposureNode;
+use img_full::engine::pipeline::PipelineNode;
 
 #[test]
 fn test_adjustment_stack_default() {
@@ -134,4 +136,16 @@ fn test_history_truncates_redo_on_new_action() {
     );
     assert_eq!(stack.len(), 2);
     assert!(!history.can_redo()); // redo was truncated
+}
+
+#[test]
+fn test_exposure_node() {
+    let node = ExposureNode::new(1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let input = vec![128u8; 4]; // One RGBA pixel
+    let mut output = vec![0u8; 4];
+
+    node.execute(&input, &mut output);
+
+    // Exposure +1.0 EV should double brightness
+    assert!(output[0] > 128);
 }
