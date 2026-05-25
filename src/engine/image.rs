@@ -31,6 +31,10 @@ impl ImageStore {
         Self::from_dynamic_image(img)
     }
 
+    pub fn from_rgba(rgba_data: Vec<u8>, width: u32, height: u32) -> Self {
+        Self { width, height, rgba_data }
+    }
+
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
 

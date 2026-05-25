@@ -1713,7 +1713,62 @@ impl History {
 | **异步管线** | 后台线程推理 | UI 保持响应 |
 | **结果缓存** | 缓存蒙版，跳过重新推理 | 即时重新显示 |
 
-### 14.4 内存优化
+### 14.4 UI 线程性能铁律
+
+> **血泪教训** — 2026-05-25 实际开发中踩坑
+
+egui 是即时模式 GUI，每帧重绘。**任何在 UI 线程上的重复计算都会直接导致卡顿**。
+
+#### 规则 1：禁止在 UI 线程做重计算
+
+| 操作 | 正确做法 | 错误做法 |
+|---|---|---|
+| 图片加载/解码 | `std::thread::spawn` + `mpsc::channel` | 同步调用 `image::open` |
+| 直方图计算 | 缓存结果，仅在图片变化时重算 | 每帧遍历全部像素 |
+| 缩略图生成 | 后台线程 + 缓存 | 每帧 resize |
+| AI 推理 | 后台线程池 | 同步等待 ONNX |
+| 大数组遍历/统计 | 缓存 + 脏标记 | 每帧重新计算 |
+
+#### 规则 2：用脏标记避免重复计算
+
+```rust
+// 正确：指针比较 O(1)，仅在数据变化时重算
+let data_ptr = image_data.as_ptr() as usize;
+if self.last_data_ptr != data_ptr {
+    self.cached_result = expensive_compute(image_data);
+    self.last_data_ptr = data_ptr;
+}
+
+// 错误：每帧都跑 expensive_compute
+self.cached_result = expensive_compute(image_data);  // 60fps × 830万像素 = 灾难
+```
+
+#### 规则 3：后台加载模式
+
+```rust
+// 标准模式：std::thread + mpsc
+let (tx, rx) = mpsc::channel();
+std::thread::spawn(move || {
+    let result = heavy_work();  // 解码、AI 推理等
+    let _ = tx.send(result);
+});
+
+// UI 线程每帧 poll（非阻塞）
+if let Ok(result) = rx.try_recv() {
+    self.result = Some(result);
+}
+```
+
+#### 已知的性能陷阱
+
+| 陷阱 | 症状 | 修复 |
+|---|---|---|
+| `image::open` 在 UI 线程 | 打开大图时 UI 冻结 | 后台线程解码 |
+| 直方图每帧重算 | 拖动滑块时卡顿 | 指针脏标记 + 缓存 |
+| `ColorImage::from_rgba_unmultiplied` 每帧调用 | 大图时帧率下降 | 纹理缓存 + 脏检测 |
+| 未缓存的 `egui::Image` 纹理 | 每帧重新上传 GPU | `TextureHandle` 缓存 |
+
+### 14.5 内存优化
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
