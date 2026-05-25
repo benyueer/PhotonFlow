@@ -31,13 +31,13 @@ pub struct AdjustmentStack {
     pub hsl: Option<Hsl>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WhiteBalance {
     pub temperature: f32, // -100 to 100
     pub tint: f32,        // -100 to 100
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Exposure {
     pub exposure: f32,   // -5.0 to 5.0 EV
     pub contrast: f32,   // -100 to 100
@@ -60,6 +60,16 @@ pub struct Hsl {
     pub hue: [f32; 8],        // Per-color hue shift
     pub saturation: [f32; 8], // Per-color saturation
     pub luminance: [f32; 8],  // Per-color luminance
+}
+
+impl Default for Hsl {
+    fn default() -> Self {
+        Self {
+            hue: [0.0; 8],
+            saturation: [0.0; 8],
+            luminance: [0.0; 8],
+        }
+    }
 }
 
 impl AdjustmentStack {

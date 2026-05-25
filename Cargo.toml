@@ -5,9 +5,9 @@ edition = "2021"
 
 [dependencies]
 # GUI
-egui = "0.31"
-egui_dock = "0.15"
-eframe = { version = "0.31", features = ["wgpu"] }
+egui = "0.32"
+egui_dock = "0.17"
+eframe = { version = "0.32", features = ["wgpu"] }
 
 # Image loading
 image = "0.25"
@@ -22,6 +22,9 @@ lru = "0.12"
 # Async and parallelism
 tokio = { version = "1", features = ["full"] }
 rayon = "1.10"
+
+# File dialog
+rfd = "0.15"
 
 # Utilities
 anyhow = "1"
