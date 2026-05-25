@@ -1,1 +1,1 @@
-// Placeholder module
+pub mod image;
