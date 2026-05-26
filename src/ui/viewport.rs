@@ -10,6 +10,7 @@ pub struct ViewportPanel {
     zoom: f32,
     pan: Vec2,
     dragging: bool,
+    mouse_img_pos: Option<(u32, u32)>,
 }
 
 impl ViewportPanel {
@@ -22,6 +23,7 @@ impl ViewportPanel {
             zoom: 1.0,
             pan: Vec2::ZERO,
             dragging: false,
+            mouse_img_pos: None,
         }
     }
 
@@ -140,6 +142,20 @@ impl ViewportPanel {
             img_size * self.zoom,
         );
 
+        // Track mouse position in image space
+        self.mouse_img_pos = None;
+        if let Some(pointer_pos) = ui.input(|i| i.pointer.latest_pos()) {
+            if response.hovered() {
+                let img_x = (pointer_pos.x - img_rect.min.x) / self.zoom;
+                let img_y = (pointer_pos.y - img_rect.min.y) / self.zoom;
+                if img_x >= 0.0 && img_y >= 0.0
+                    && img_x < img_size.x && img_y < img_size.y
+                {
+                    self.mouse_img_pos = Some((img_x as u32, img_y as u32));
+                }
+            }
+        }
+
         // Compute UV rect (which part of the image is visible)
         let uv_min = Vec2::new(
             ((view_rect.min.x - img_rect.min.x) / self.zoom / img_size.x).max(0.0),
@@ -173,14 +189,33 @@ impl ViewportPanel {
             painter.add(egui::Shape::mesh(mesh));
         }
 
-        // Zoom indicator
-        let zoom_pct = (self.zoom * 100.0) as i32;
-        painter.text(
-            Pos2::new(view_rect.left() + 8.0, view_rect.bottom() - 8.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{zoom_pct}%"),
-            egui::FontId::proportional(12.0),
-            Color32::from_white_alpha(160),
-        );
+        // Bottom status bar
+        egui::TopBottomPanel::bottom("viewport_status").show_inside(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                // Image dimensions
+                ui.label(
+                    egui::RichText::new(format!("{}×{}", doc.width(), doc.height()))
+                        .size(11.0)
+                        .color(Color32::from_rgb(0x88, 0x88, 0x88))
+                );
+                ui.separator();
+                // Zoom
+                ui.label(
+                    egui::RichText::new(format!("缩放: {:.0}%", self.zoom * 100.0))
+                        .size(11.0)
+                        .color(Color32::from_rgb(0x88, 0x88, 0x88))
+                );
+                ui.separator();
+                // Mouse coords
+                if let Some((x, y)) = self.mouse_img_pos {
+                    ui.label(
+                        egui::RichText::new(format!("({}, {})", x, y))
+                            .size(11.0)
+                            .color(Color32::from_rgb(0x88, 0x88, 0x88))
+                    );
+                }
+            });
+        });
     }
 }
