@@ -8,3 +8,5 @@ pub const GRAIN_WGSL: &str = include_str!("grain.wgsl");
 pub const SHARPEN_H_WGSL: &str = include_str!("sharpen_h.wgsl");
 pub const SHARPEN_V_WGSL: &str = include_str!("sharpen_v.wgsl");
 pub const DENOISE_WGSL: &str = include_str!("denoise.wgsl");
+pub const LUT_WGSL: &str = include_str!("lut.wgsl");
+pub const TONE_MAP_WGSL: &str = include_str!("tone_map.wgsl");
