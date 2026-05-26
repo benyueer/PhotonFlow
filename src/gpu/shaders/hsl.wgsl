@@ -10,7 +10,7 @@ struct HslParams {
 
 @group(0) @binding(0) var input_tex: texture_2d<f32>;
 @group(0) @binding(1) var output_tex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(2) var<uniform> params: HslParams;
+@group(0) @binding(2) var<storage, read> params: HslParams;
 
 fn rgb_to_hsl(r: f32, g: f32, b: f32) -> vec3<f32> {
     let max_v = max(r, max(g, b));

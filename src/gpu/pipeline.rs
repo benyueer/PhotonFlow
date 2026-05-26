@@ -25,6 +25,8 @@ pub struct GpuComputePipeline {
     uniform_buffer: wgpu::Buffer,
     /// Separate storage buffer for curves LUT data (4 x 256 x f32 = 4096 bytes).
     curves_buffer: wgpu::Buffer,
+    /// Separate storage buffer for HSL params (3 x 8 x f32 = 96 bytes).
+    hsl_buffer: Option<wgpu::Buffer>,
 }
 
 /// 4KB uniform buffer — enough for many tiles with dynamic offsets.
@@ -51,6 +53,7 @@ impl GpuComputePipeline {
             passes: Vec::new(),
             uniform_buffer,
             curves_buffer,
+            hsl_buffer: None,
         };
 
         pipeline.add_exposure_pass(device);
@@ -310,8 +313,8 @@ impl GpuComputePipeline {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
@@ -334,13 +337,21 @@ impl GpuComputePipeline {
             cache: None,
         });
 
+        // Create a dedicated storage buffer for HSL params (96 bytes: 3 × 8 × f32)
+        let hsl_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("HSL Params Buffer"),
+            size: 96,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         self.passes.push(ComputePass {
             name: "hsl".to_string(),
             pipeline: compute_pipeline,
             bind_group_layout,
-            // 24 floats: 3 arrays of 8 (hue, saturation, luminance)
             params_size: 96,
         });
+        self.hsl_buffer = Some(hsl_buffer);
     }
 
     fn add_color_grading_pass(&mut self, device: &wgpu::Device) {
@@ -577,13 +588,20 @@ impl GpuComputePipeline {
     pub fn dispatch_hsl(
         &self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
+        params: &[f32; 24],
         width: u32,
         height: u32,
     ) {
         let pass = &self.passes[3];
+        let hsl_buf = self.hsl_buffer.as_ref().expect("HSL buffer not initialized");
+
+        // Write params to the dedicated HSL storage buffer
+        let param_bytes: &[u8] = bytemuck::cast_slice(params);
+        queue.write_buffer(hsl_buf, 0, param_bytes);
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HSL Bind Group"),
@@ -599,11 +617,7 @@ impl GpuComputePipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.uniform_buffer,
-                        offset: 0,
-                        size: Some(wgpu::BufferSize::new(pass.params_size as u64).unwrap()),
-                    }),
+                    resource: hsl_buf.as_entire_binding(),
                 },
             ],
         });
@@ -1701,14 +1715,16 @@ impl GpuComputePipeline {
                     }
                 }
                 3 => { // HSL
-                    if let Some(ref hsl) = stack.hsl {
-                        let mut params = [0.0f32; 24];
-                        params[0..8].copy_from_slice(&hsl.hue);
-                        params[8..16].copy_from_slice(&hsl.saturation);
-                        params[16..24].copy_from_slice(&hsl.luminance);
-                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
-                    }
-                    self.dispatch_hsl(device, encoder, input, output, width, height);
+                    let params = if let Some(ref hsl) = stack.hsl {
+                        let mut p = [0.0f32; 24];
+                        p[0..8].copy_from_slice(&hsl.hue);
+                        p[8..16].copy_from_slice(&hsl.saturation);
+                        p[16..24].copy_from_slice(&hsl.luminance);
+                        p
+                    } else {
+                        [0.0f32; 24]
+                    };
+                    self.dispatch_hsl(device, queue, encoder, input, output, &params, width, height);
                 }
                 4 => { // Color Grading
                     if let Some(ref cg) = stack.color_grading {
