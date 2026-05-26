@@ -1,4 +1,5 @@
-use egui::Ui;
+use egui::{Ui, Color32};
+use std::ops::RangeInclusive;
 use crate::data::document::AdjustmentStack;
 
 pub struct AdjustmentsPanel;
@@ -7,38 +8,110 @@ impl AdjustmentsPanel {
     pub fn new() -> Self { Self }
 
     pub fn show(&self, ui: &mut Ui, stack: &mut AdjustmentStack) {
-        ui.heading("调整");
-
         // White Balance
-        ui.collapsing("白平衡", |ui| {
+        ui.collapsing(egui::RichText::new("白平衡").strong(), |ui| {
             let wb = stack.white_balance.get_or_insert(Default::default());
-            ui.add(egui::Slider::new(&mut wb.temperature, -100.0..=100.0).text("色温"));
-            ui.add(egui::Slider::new(&mut wb.tint, -100.0..=100.0).text("色调"));
+            slider_row(ui, "色温", &mut wb.temperature, -100.0..=100.0, Format::Int);
+            slider_row(ui, "色调", &mut wb.tint, -100.0..=100.0, Format::Int);
         });
+
+        ui.add_space(8.0);
 
         // Exposure
-        ui.collapsing("曝光", |ui| {
+        ui.collapsing(egui::RichText::new("曝光").strong(), |ui| {
             let exp = stack.exposure.get_or_insert(Default::default());
-            ui.add(egui::Slider::new(&mut exp.exposure, -5.0..=5.0).text("曝光"));
-            ui.add(egui::Slider::new(&mut exp.contrast, -100.0..=100.0).text("对比度"));
-            ui.add(egui::Slider::new(&mut exp.highlights, -100.0..=100.0).text("高光"));
-            ui.add(egui::Slider::new(&mut exp.shadows, -100.0..=100.0).text("阴影"));
-            ui.add(egui::Slider::new(&mut exp.whites, -100.0..=100.0).text("白色"));
-            ui.add(egui::Slider::new(&mut exp.blacks, -100.0..=100.0).text("黑色"));
+            slider_row(ui, "曝光", &mut exp.exposure, -5.0..=5.0, Format::OneDecimal);
+            slider_row(ui, "对比度", &mut exp.contrast, -100.0..=100.0, Format::Int);
+            slider_row(ui, "高光", &mut exp.highlights, -100.0..=100.0, Format::Int);
+            slider_row(ui, "阴影", &mut exp.shadows, -100.0..=100.0, Format::Int);
+            slider_row(ui, "白色", &mut exp.whites, -100.0..=100.0, Format::Int);
+            slider_row(ui, "黑色", &mut exp.blacks, -100.0..=100.0, Format::Int);
         });
 
+        ui.add_space(8.0);
+
         // HSL
-        ui.collapsing("色相/饱和度/明度", |ui| {
+        ui.collapsing(egui::RichText::new("色相/饱和度/明度").strong(), |ui| {
             let hsl = stack.hsl.get_or_insert(Default::default());
+            let colors = [
+                Color32::from_rgb(220, 60, 60),   // 红
+                Color32::from_rgb(220, 140, 40),   // 橙
+                Color32::from_rgb(220, 220, 40),   // 黄
+                Color32::from_rgb(60, 200, 60),    // 绿
+                Color32::from_rgb(40, 200, 200),   // 青
+                Color32::from_rgb(60, 80, 220),    // 蓝
+                Color32::from_rgb(160, 60, 220),   // 紫
+                Color32::from_rgb(220, 60, 180),   // 品红
+            ];
             let labels = ["红", "橙", "黄", "绿", "青", "蓝", "紫", "品红"];
-            for (i, label) in labels.iter().enumerate() {
+            for (i, (label, color)) in labels.iter().zip(colors.iter()).enumerate() {
+                // H row with color dot
                 ui.horizontal(|ui| {
-                    ui.label(*label);
-                    ui.add(egui::Slider::new(&mut hsl.hue[i], -180.0..=180.0).text("H"));
-                    ui.add(egui::Slider::new(&mut hsl.saturation[i], -100.0..=100.0).text("S"));
-                    ui.add(egui::Slider::new(&mut hsl.luminance[i], -100.0..=100.0).text("L"));
+                    // Color dot indicator
+                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 4.0, *color);
+                    ui.add_space(4.0);
+
+                    ui.label(egui::RichText::new(*label).size(12.0));
+                    ui.add(
+                        egui::Slider::new(&mut hsl.hue[i], -180.0..=180.0)
+                            .show_value(false)
+                    );
+                    ui.label(egui::RichText::new(format!("{:>5.0}", hsl.hue[i])).size(11.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
                 });
+                // S row
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0); // indent under the dot
+                    ui.label(egui::RichText::new("S").size(11.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+                    ui.add(
+                        egui::Slider::new(&mut hsl.saturation[i], -100.0..=100.0)
+                            .show_value(false)
+                    );
+                    ui.label(egui::RichText::new(format!("{:>5.0}", hsl.saturation[i])).size(11.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+                });
+                // L row
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("L").size(11.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+                    ui.add(
+                        egui::Slider::new(&mut hsl.luminance[i], -100.0..=100.0)
+                            .show_value(false)
+                    );
+                    ui.label(egui::RichText::new(format!("{:>5.0}", hsl.luminance[i])).size(11.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+                });
+                ui.add_space(2.0);
             }
         });
     }
+}
+
+enum Format {
+    Int,
+    OneDecimal,
+}
+
+fn slider_row(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>, format: Format) {
+    ui.horizontal(|ui| {
+        // Fixed-width label, right-aligned
+        ui.allocate_ui_with_layout(
+            egui::vec2(60.0, ui.spacing().interact_size.y),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.label(egui::RichText::new(label).size(12.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+            },
+        );
+
+        // Slider fills remaining space
+        ui.add(
+            egui::Slider::new(value, range)
+                .show_value(false)
+        );
+
+        // Fixed-width value display
+        let val_text = match format {
+            Format::Int => format!("{:>4}", *value as i32),
+            Format::OneDecimal => format!("{:>5.1}", value),
+        };
+        ui.label(egui::RichText::new(val_text).size(12.0));
+    });
 }
