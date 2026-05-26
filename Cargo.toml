@@ -11,6 +11,7 @@ eframe = { version = "0.32", features = ["wgpu"] }
 
 # Image loading
 image = "0.25"
+rawloader = "0.37"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

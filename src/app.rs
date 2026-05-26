@@ -147,20 +147,38 @@ impl eframe::App for App {
             self.toolbar_panel.show(ui, &mut open, &mut save, &mut export, zoom);
 
             if open && !self.loading {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Image", &[
+                        "jpg", "jpeg", "png", "tiff", "tif", "webp",
+                        "cr2", "nef", "arw", "dng", "orf", "raf", "rw2", "pef", "srw",
+                    ])
+                    .pick_file()
+                {
+                    let path_ext = path.extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let is_raw = matches!(
+                        path_ext.as_str(),
+                        "cr2" | "nef" | "arw" | "dng" | "orf" | "raf" | "rw2" | "pef" | "srw"
+                    );
                     let (tx, rx) = mpsc::channel();
                     self.load_rx = Some(rx);
                     self.loading = true;
                     std::thread::spawn(move || {
-                        if let Ok(img) = image::open(&path) {
-                            let rgba = img.to_rgba8();
-                            let width = rgba.width();
-                            let height = rgba.height();
-                            let _ = tx.send(LoadedMessage {
-                                rgba: rgba.into_raw(),
-                                width,
-                                height,
-                            });
+                        let result = if is_raw {
+                            crate::engine::raw::load_raw(&path)
+                                .ok()
+                                .map(|raw| (raw.data, raw.width as u32, raw.height as u32))
+                        } else {
+                            image::open(&path).ok().map(|img| {
+                                let rgba = img.to_rgba8();
+                                let (w, h) = (rgba.width(), rgba.height());
+                                (rgba.into_raw(), w, h)
+                            })
+                        };
+                        if let Some((rgba, width, height)) = result {
+                            let _ = tx.send(LoadedMessage { rgba, width, height });
                         }
                     });
                 }

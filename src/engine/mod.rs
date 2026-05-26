@@ -3,3 +3,4 @@ pub mod tile;
 pub mod pipeline;
 pub mod cache;
 pub mod adjustments;
+pub mod raw;
