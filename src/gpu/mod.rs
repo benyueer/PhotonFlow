@@ -5,6 +5,7 @@ pub mod pipeline;
 pub mod tile_gpu;
 pub mod scheduler;
 pub mod histogram;
+pub mod viewport_callback;
 
 /// Shared GPU context. Created once at startup.
 pub struct GpuContext {
@@ -31,8 +32,8 @@ impl GpuContext {
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
             },
-            None,
         ).await.expect("Failed to create GPU device");
 
         Self { device, queue }

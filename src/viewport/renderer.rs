@@ -4,8 +4,8 @@ use crate::gpu::pipeline::{GpuComputePipeline, PipelineOutput};
 use crate::data::document::AdjustmentStack;
 
 pub struct ViewportRenderer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
     render_pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -26,6 +26,8 @@ pub struct ViewportRenderer {
     output_texture_rgba8: Option<wgpu::Texture>,
     // Staging buffer for GPU→CPU readback
     staging_buffer: Option<wgpu::Buffer>,
+    // Pending adjustment stack (set by UI, consumed by callback prepare())
+    pending_stack: Option<AdjustmentStack>,
 }
 
 #[repr(C)]
@@ -54,8 +56,8 @@ impl ViewportRenderer {
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
             },
-            None,
         ).await.unwrap();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -171,6 +173,7 @@ impl ViewportRenderer {
             temp_sharpen: None,
             output_texture_rgba8: None,
             staging_buffer: None,
+            pending_stack: None,
         }
     }
 
@@ -293,6 +296,7 @@ impl ViewportRenderer {
             temp_sharpen: None,
             output_texture_rgba8: None,
             staging_buffer: None,
+            pending_stack: None,
         }
     }
 
@@ -719,7 +723,7 @@ impl ViewportRenderer {
         });
 
         // Spin-wait for the mapping to complete
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::Wait);
 
         if rx.recv().ok().and_then(|r| r.ok()).is_some() {
             let data = buffer_slice.get_mapped_range();
@@ -835,6 +839,60 @@ impl ViewportRenderer {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    // ── PaintCallback integration ──
+
+    /// Set the adjustment stack and mark compute as needing to run.
+    pub fn set_stack(&mut self, stack: AdjustmentStack) {
+        self.pending_stack = Some(stack);
+    }
+
+    /// Get the pending adjustment stack (for callback prepare()).
+    pub fn pending_stack(&self) -> Option<&AdjustmentStack> {
+        self.pending_stack.as_ref()
+    }
+
+    /// Dispatch the compute pipeline and return the output texture view.
+    /// The result stays on GPU — no CPU readback.
+    pub fn dispatch_compute(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        stack: &AdjustmentStack,
+        queue: &wgpu::Queue,
+    ) -> wgpu::TextureView {
+        let source = self.source_texture.as_ref().expect("No source image");
+        let ping_a = self.ping_a.as_ref().expect("No ping_a");
+        let ping_b = self.ping_b.as_ref().expect("No ping_b");
+        let temp = self.temp_sharpen.as_ref().expect("No temp_sharpen");
+
+        let width = source.width();
+        let height = source.height();
+
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_a_view = ping_a.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_b_view = ping_b.create_view(&wgpu::TextureViewDescriptor::default());
+        let temp_view = temp.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let output = self.compute_pipeline.dispatch_full_pipeline(
+            device,
+            encoder,
+            &source_view,
+            &ping_a_view,
+            &ping_b_view,
+            &temp_view,
+            stack,
+            queue,
+            width,
+            height,
+        );
+
+        match output {
+            PipelineOutput::Passthrough => source_view,
+            PipelineOutput::PingA => ping_a_view,
+            PipelineOutput::PingB => ping_b_view,
+        }
     }
 }
 

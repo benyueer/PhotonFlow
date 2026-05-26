@@ -1,8 +1,9 @@
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use egui_dock::{DockState, TabViewer};
 use crate::ui::{viewport, adjustments, histogram, toolbar, presets};
 use crate::data::document::{Document, AdjustmentStack};
 use crate::engine::image::ImageStore;
+use crate::viewport::renderer::ViewportRenderer;
 
 struct LoadedMessage {
     rgba: Vec<u8>,
@@ -114,10 +115,40 @@ impl App {
             vec!["直方图".to_string()],
         );
 
+        let mut viewport_panel = viewport::ViewportPanel::new();
+
+        // Initialize GPU resources for PaintCallback rendering
+        if let Some(rs) = cc.wgpu_render_state.clone() {
+            let device = &rs.device;
+            let target_format = rs.target_format;
+
+            // Create the ViewportRenderer and insert into callback_resources
+            let renderer = ViewportRenderer::from_context(
+                &crate::gpu::GpuContext {
+                    device: device.clone(),
+                    queue: rs.queue.clone(),
+                },
+                eframe::wgpu::TextureFormat::Rgba8Unorm,
+            );
+
+            // Create the render pipeline for the PaintCallback
+            let render_res = crate::gpu::viewport_callback::ViewportCallback::create_render_resources(device, target_format);
+
+            // Insert all resources into callback_resources
+            {
+                let mut guard = rs.renderer.write();
+                guard.callback_resources.insert::<Mutex<ViewportRenderer>>(Mutex::new(renderer));
+                guard.callback_resources.insert::<crate::gpu::viewport_callback::RenderPipelineResources>(render_res);
+            }
+
+            viewport_panel.set_render_state(rs);
+            tracing::info!("GPU-Direct rendering initialized");
+        }
+
         Self {
             dock_state,
             document: None,
-            viewport_panel: viewport::ViewportPanel::new(),
+            viewport_panel,
             adjustments_panel: adjustments::AdjustmentsPanel::new(),
             histogram_panel: histogram::HistogramPanel::new(),
             presets_panel: presets::PresetsPanel::new(),
@@ -169,19 +200,38 @@ impl eframe::App for App {
                     self.load_rx = Some(rx);
                     self.loading = true;
                     std::thread::spawn(move || {
+                        let t0 = std::time::Instant::now();
                         let result = if is_raw {
-                            crate::engine::raw::load_raw(&path)
-                                .ok()
-                                .map(|raw| (raw.data, raw.width as u32, raw.height as u32))
+                            match crate::engine::raw::load_raw(&path) {
+                                Ok(raw) => Some((raw.data, raw.width as u32, raw.height as u32)),
+                                Err(e) => {
+                                    tracing::warn!("RAW load failed: {}", e);
+                                    None
+                                }
+                            }
                         } else {
-                            image::open(&path).ok().map(|img| {
-                                let rgba = img.to_rgba8();
-                                let (w, h) = (rgba.width(), rgba.height());
-                                (rgba.into_raw(), w, h)
-                            })
+                            match image::open(&path) {
+                                Ok(img) => {
+                                    let rgba = img.to_rgba8();
+                                    let (w, h) = (rgba.width(), rgba.height());
+                                    Some((rgba.into_raw(), w, h))
+                                }
+                                Err(e) => {
+                                    tracing::warn!("Image load failed: {}", e);
+                                    None
+                                }
+                            }
                         };
                         if let Some((rgba, width, height)) = result {
+                            tracing::info!(
+                                "Image loaded: {}×{} ({} MB) in {:.1}s",
+                                width, height,
+                                rgba.len() / 1024 / 1024,
+                                t0.elapsed().as_secs_f64()
+                            );
                             let _ = tx.send(LoadedMessage { rgba, width, height });
+                        } else {
+                            tracing::warn!("Image load failed after {:.1}s", t0.elapsed().as_secs_f64());
                         }
                     });
                 }

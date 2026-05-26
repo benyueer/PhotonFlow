@@ -628,7 +628,7 @@ impl GpuComputePipeline {
         });
 
         compute_pass.set_pipeline(&pass.pipeline);
-        compute_pass.set_bind_group(0, &bind_group, &[0]);
+        compute_pass.set_bind_group(0, &bind_group, &[]);
 
         let workgroups_x = (width + 7) / 8;
         let workgroups_y = (height + 7) / 8;
@@ -1658,8 +1658,10 @@ impl GpuComputePipeline {
         if stack.sharpen.is_some()         { active.push(7); }
         if stack.denoise.is_some()         { active.push(9); }
         if stack.lut.is_some()             { active.push(10); }
-        // ToneMap is always the final pass
-        active.push(11);
+        // ToneMap only when there are actual adjustments
+        if !active.is_empty() {
+            active.push(11);
+        }
 
         if active.is_empty() {
             return PipelineOutput::Passthrough;

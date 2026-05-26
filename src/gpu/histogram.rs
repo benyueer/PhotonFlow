@@ -196,7 +196,7 @@ impl GpuHistogram {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        device.poll(wgpu::Maintain::Wait);
+        let _ = device.poll(wgpu::PollType::Wait);
         rx.recv().unwrap().unwrap();
 
         let data = slice.get_mapped_range();
