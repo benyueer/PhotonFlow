@@ -1378,8 +1378,8 @@ impl GpuComputePipeline {
             name: "lut".to_string(),
             pipeline: compute_pipeline,
             bind_group_layout,
-            // 4 floats: intensity, pad.x, pad.y, pad.z
-            params_size: 16,
+            // 8 floats: intensity, pad (vec3 requires 16-byte alignment → struct is 32 bytes)
+            params_size: 32,
         });
     }
 
@@ -1509,8 +1509,8 @@ impl GpuComputePipeline {
             name: "tone_map".to_string(),
             pipeline: compute_pipeline,
             bind_group_layout,
-            // 4 ints: method, pad.x, pad.y, pad.z
-            params_size: 16,
+            // 8 ints: method, pad (vec3 requires 16-byte alignment → struct is 32 bytes)
+            params_size: 32,
         });
     }
 
@@ -1774,7 +1774,7 @@ impl GpuComputePipeline {
                         continue;
                     }
                     if let Some(ref lut_adj) = stack.lut {
-                        let params: [f32; 4] = [lut_adj.intensity / 100.0, 0.0, 0.0, 0.0];
+                        let params: [f32; 8] = [lut_adj.intensity / 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
                     }
                     // LUT requires a 3D texture + sampler -- skip dispatch for now
@@ -1782,7 +1782,7 @@ impl GpuComputePipeline {
                     continue;
                 }
                 11 => { // ToneMap (always active, always last)
-                    let params: [i32; 4] = [0, 0, 0, 0]; // method=0 (ACES)
+                    let params: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]; // method=0 (ACES), 32 bytes for vec3 alignment
                     queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
                     self.dispatch_tone_map(device, encoder, input, output, width, height);
                 }
