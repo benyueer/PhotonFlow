@@ -28,6 +28,7 @@ rfd = "0.15"
 
 # Utilities
 anyhow = "1"
+dirs = "5"
 bytemuck = { version = "1", features = ["derive"] }
 wgpu = "24"
 tracing = "0.1"

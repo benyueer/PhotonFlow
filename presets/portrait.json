@@ -1,0 +1,9 @@
+{
+  "name": "Portrait",
+  "description": "Warm portrait look with lifted shadows and subtle vignette",
+  "adjustments": {
+    "white_balance": { "temperature": 15.0, "tint": 0.0 },
+    "exposure": { "exposure": 0.0, "contrast": 0.0, "highlights": -20.0, "shadows": 30.0, "whites": 0.0, "blacks": 0.0 },
+    "vignette": { "amount": -25.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0 }
+  }
+}

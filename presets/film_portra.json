@@ -1,0 +1,10 @@
+{
+  "name": "Film Portra",
+  "description": "Warm film-inspired look with lifted blacks, grain, and vignette",
+  "adjustments": {
+    "white_balance": { "temperature": 20.0, "tint": 0.0 },
+    "exposure": { "exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "whites": 0.0, "blacks": 15.0 },
+    "grain": { "amount": 25.0, "size": 40.0, "roughness": 50.0 },
+    "vignette": { "amount": -15.0, "midpoint": 50.0, "roundness": 0.0, "feather": 50.0 }
+  }
+}

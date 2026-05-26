@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 use egui_dock::{DockState, TabViewer};
-use crate::ui::{viewport, adjustments, histogram, toolbar};
+use crate::ui::{viewport, adjustments, histogram, toolbar, presets};
 use crate::data::document::{Document, AdjustmentStack};
 use crate::engine::image::ImageStore;
 
@@ -16,6 +16,7 @@ pub struct App {
     viewport_panel: viewport::ViewportPanel,
     adjustments_panel: adjustments::AdjustmentsPanel,
     histogram_panel: histogram::HistogramPanel,
+    presets_panel: presets::PresetsPanel,
     toolbar_panel: toolbar::ToolbarPanel,
     load_rx: Option<mpsc::Receiver<LoadedMessage>>,
     loading: bool,
@@ -103,7 +104,7 @@ impl App {
         let [_main, right] = dock_state.main_surface_mut().split_left(
             egui_dock::NodeIndex::root(),
             0.7,
-            vec!["调整".to_string()],
+            vec!["调整".to_string(), "预设".to_string()],
         );
         let [_right, _bottom_right] = dock_state.main_surface_mut().split_below(
             right,
@@ -117,6 +118,7 @@ impl App {
             viewport_panel: viewport::ViewportPanel::new(),
             adjustments_panel: adjustments::AdjustmentsPanel::new(),
             histogram_panel: histogram::HistogramPanel::new(),
+            presets_panel: presets::PresetsPanel::new(),
             toolbar_panel: toolbar::ToolbarPanel::new(),
             load_rx: None,
             loading: false,
@@ -173,6 +175,7 @@ impl eframe::App for App {
                 viewport_panel: &mut self.viewport_panel,
                 adjustments_panel: &self.adjustments_panel,
                 histogram_panel: &mut self.histogram_panel,
+                presets_panel: &mut self.presets_panel,
                 loading: self.loading,
             });
     }
@@ -183,6 +186,7 @@ struct TabViewerImpl<'a> {
     viewport_panel: &'a mut viewport::ViewportPanel,
     adjustments_panel: &'a adjustments::AdjustmentsPanel,
     histogram_panel: &'a mut histogram::HistogramPanel,
+    presets_panel: &'a mut presets::PresetsPanel,
     loading: bool,
 }
 
@@ -218,6 +222,13 @@ impl<'a> TabViewer for TabViewerImpl<'a> {
                     ui.label("正在加载图片...");
                 } else {
                     ui.label("未加载图片");
+                }
+            }
+            "预设" => {
+                if let Some(doc) = self.document {
+                    self.presets_panel.show(ui, doc.adjustment_stack_mut());
+                } else {
+                    ui.label("打开图片后可管理预设");
                 }
             }
             _ => {}
