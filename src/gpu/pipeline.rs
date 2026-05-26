@@ -1,3 +1,16 @@
+use crate::data::document::AdjustmentStack;
+
+/// Which ping-pong texture holds the final pipeline result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineOutput {
+    /// No passes were active; render from source directly.
+    Passthrough,
+    /// Final result is in ping_a.
+    PingA,
+    /// Final result is in ping_b.
+    PingB,
+}
+
 /// A single compute pass in the pipeline.
 pub struct ComputePass {
     pub name: String,
@@ -1533,5 +1546,236 @@ impl GpuComputePipeline {
         let workgroups_x = (width + 7) / 8;
         let workgroups_y = (height + 7) / 8;
         compute_pass.dispatch_workgroups(workgroups_x, workgroups_y, 1);
+    }
+
+    // ── Full Pipeline ────────────────────────────────────────────────
+
+    /// Interpolate a curve defined by control points into a 256-entry LUT.
+    /// Control points are `[input, output]` pairs normalized to `[0, 1]`.
+    fn interpolate_curve(points: &[[f32; 2]]) -> [f32; 256] {
+        let mut lut = [0.0f32; 256];
+        if points.is_empty() {
+            for i in 0..256 {
+                lut[i] = i as f32 / 255.0;
+            }
+            return lut;
+        }
+        if points.len() == 1 {
+            for i in 0..256 {
+                lut[i] = points[0][1];
+            }
+            return lut;
+        }
+
+        let mut sorted: Vec<[f32; 2]> = points.to_vec();
+        sorted.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+
+        for i in 0..256 {
+            let x = i as f32 / 255.0;
+            if x <= sorted[0][0] {
+                lut[i] = sorted[0][1];
+            } else if x >= sorted[sorted.len() - 1][0] {
+                lut[i] = sorted[sorted.len() - 1][1];
+            } else {
+                for j in 0..sorted.len() - 1 {
+                    if x >= sorted[j][0] && x <= sorted[j + 1][0] {
+                        let denom = sorted[j + 1][0] - sorted[j][0];
+                        let t = if denom > 0.0 { (x - sorted[j][0]) / denom } else { 0.0 };
+                        lut[i] = sorted[j][1] + t * (sorted[j + 1][1] - sorted[j][1]);
+                        break;
+                    }
+                }
+            }
+        }
+        lut
+    }
+
+    /// Build a 4-channel x 256-entry f32 LUT from curve control points.
+    /// Layout: [r0..r255, g0..g255, b0..b255, rgb0..rgb255].
+    fn build_curves_lut(curves: &crate::data::document::Curves) -> [f32; 1024] {
+        let mut lut = [0.0f32; 1024];
+
+        let rgb_lut = Self::interpolate_curve(&curves.rgb);
+        let red_lut = Self::interpolate_curve(&curves.red);
+        let green_lut = Self::interpolate_curve(&curves.green);
+        let blue_lut = Self::interpolate_curve(&curves.blue);
+
+        // Apply RGB master curve to each channel
+        for i in 0..256 {
+            let base = rgb_lut[i];
+            lut[i] = red_lut[i] * base;           // R channel
+            lut[256 + i] = green_lut[i] * base;   // G channel
+            lut[512 + i] = blue_lut[i] * base;    // B channel
+            lut[768 + i] = base;                   // RGB master
+        }
+        lut
+    }
+
+    /// Dispatch all active compute passes in the correct pipeline order,
+    /// alternating between `ping_a` and `ping_b` textures (ping-pong).
+    ///
+    /// Returns which texture contains the final result.
+    pub fn dispatch_full_pipeline(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source_view: &wgpu::TextureView,
+        ping_a: &wgpu::TextureView,
+        ping_b: &wgpu::TextureView,
+        temp_sharpen: &wgpu::TextureView,
+        stack: &AdjustmentStack,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> PipelineOutput {
+        // Collect active pass indices in pipeline order:
+        //   WB(1) -> Exposure(0) -> Curves(2) -> HSL(3) -> ColorGrading(4)
+        //   -> Vignette(5) -> Grain(6) -> Sharpen(7) -> Denoise(9)
+        //   -> LUT(10) -> ToneMap(11)
+        let mut active: Vec<usize> = Vec::with_capacity(12);
+
+        if stack.white_balance.is_some()   { active.push(1); }
+        if stack.exposure.is_some()        { active.push(0); }
+        if stack.curves.is_some()          { active.push(2); }
+        if stack.hsl.is_some()             { active.push(3); }
+        if stack.color_grading.is_some()   { active.push(4); }
+        if stack.vignette.is_some()        { active.push(5); }
+        if stack.grain.is_some()           { active.push(6); }
+        if stack.sharpen.is_some()         { active.push(7); }
+        if stack.denoise.is_some()         { active.push(9); }
+        if stack.lut.is_some()             { active.push(10); }
+        // ToneMap is always the final pass
+        active.push(11);
+
+        if active.is_empty() {
+            return PipelineOutput::Passthrough;
+        }
+
+        let mut output_to_a = true;
+        let mut first = true;
+
+        for &pass_idx in &active {
+            // Determine input texture view
+            let input: &wgpu::TextureView = if first {
+                source_view
+            } else if output_to_a {
+                ping_b
+            } else {
+                ping_a
+            };
+
+            // Determine output texture view
+            let output: &wgpu::TextureView = if output_to_a {
+                ping_a
+            } else {
+                ping_b
+            };
+
+            match pass_idx {
+                0 => { // Exposure
+                    if let Some(ref exp) = stack.exposure {
+                        let params: [f32; 8] = [
+                            exp.exposure, exp.contrast, exp.highlights,
+                            exp.shadows, exp.whites, exp.blacks, 0.0, 0.0,
+                        ];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_exposure(device, encoder, input, output, width, height);
+                }
+                1 => { // White Balance
+                    if let Some(ref wb) = stack.white_balance {
+                        let params: [f32; 4] = [wb.temperature, wb.tint, 0.0, 0.0];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_white_balance(device, encoder, input, output, width, height);
+                }
+                2 => { // Curves (uses storage buffer, not uniform)
+                    if let Some(ref curves) = stack.curves {
+                        let lut = Self::build_curves_lut(curves);
+                        self.dispatch_curves(
+                            device, encoder, input, output, &lut, queue, width, height,
+                        );
+                    }
+                }
+                3 => { // HSL
+                    if let Some(ref hsl) = stack.hsl {
+                        let mut params = [0.0f32; 24];
+                        params[0..8].copy_from_slice(&hsl.hue);
+                        params[8..16].copy_from_slice(&hsl.saturation);
+                        params[16..24].copy_from_slice(&hsl.luminance);
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_hsl(device, encoder, input, output, width, height);
+                }
+                4 => { // Color Grading
+                    if let Some(ref cg) = stack.color_grading {
+                        let params: [f32; 8] = [
+                            cg.shadows_hue, cg.shadows_saturation,
+                            cg.midtones_hue, cg.midtones_saturation,
+                            cg.highlights_hue, cg.highlights_saturation,
+                            cg.balance, 0.0,
+                        ];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_color_grading(device, encoder, input, output, width, height);
+                }
+                5 => { // Vignette
+                    if let Some(ref v) = stack.vignette {
+                        let params: [f32; 4] = [v.amount, v.midpoint, v.roundness, v.feather];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_vignette(device, encoder, input, output, width, height);
+                }
+                6 => { // Grain
+                    if let Some(ref g) = stack.grain {
+                        let params: [f32; 4] = [g.amount, g.size, g.roughness, 0.0];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_grain(device, encoder, input, output, width, height);
+                }
+                7 => { // Sharpen (separable H + V)
+                    if let Some(ref s) = stack.sharpen {
+                        let params: [f32; 4] = [s.amount, s.radius, s.detail, 0.0];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                        self.dispatch_sharpen(
+                            device, encoder, input, temp_sharpen, output, width, height,
+                        );
+                    }
+                }
+                9 => { // Denoise
+                    if let Some(ref d) = stack.denoise {
+                        let params: [f32; 4] = [d.luminance, d.color, d.detail, 0.0];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    self.dispatch_denoise(device, encoder, input, output, width, height);
+                }
+                10 => { // LUT (3D texture lookup)
+                    // Skip if no LUT data is loaded; don't toggle ping-pong
+                    if stack.lut.as_ref().and_then(|l| l.lut_data.as_ref()).is_none() {
+                        continue;
+                    }
+                    if let Some(ref lut_adj) = stack.lut {
+                        let params: [f32; 4] = [lut_adj.intensity / 100.0, 0.0, 0.0, 0.0];
+                        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    }
+                    // LUT requires a 3D texture + sampler -- skip dispatch for now
+                    // until 3D texture management is wired up.
+                    continue;
+                }
+                11 => { // ToneMap (always active, always last)
+                    let params: [i32; 4] = [0, 0, 0, 0]; // method=0 (ACES)
+                    queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
+                    self.dispatch_tone_map(device, encoder, input, output, width, height);
+                }
+                _ => {}
+            }
+
+            first = false;
+            output_to_a = !output_to_a;
+        }
+
+        // After the loop, output_to_a was toggled after the last write.
+        // The last write went to ping_a if output_to_a is now false.
+        if !output_to_a { PipelineOutput::PingA } else { PipelineOutput::PingB }
     }
 }

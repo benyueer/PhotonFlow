@@ -1,6 +1,7 @@
 use wgpu::util::DeviceExt;
 use crate::gpu::GpuContext;
-use crate::gpu::pipeline::GpuComputePipeline;
+use crate::gpu::pipeline::{GpuComputePipeline, PipelineOutput};
+use crate::data::document::AdjustmentStack;
 
 pub struct ViewportRenderer {
     device: wgpu::Device,
@@ -16,6 +17,11 @@ pub struct ViewportRenderer {
     source_texture: Option<wgpu::Texture>,
     // Compute output texture (rgba16float, written by compute shader)
     compute_output: Option<wgpu::Texture>,
+    // Ping-pong textures for the full pipeline (rgba16float)
+    ping_a: Option<wgpu::Texture>,
+    ping_b: Option<wgpu::Texture>,
+    // Temporary texture for separable sharpen (rgba16float)
+    temp_sharpen: Option<wgpu::Texture>,
 }
 
 #[repr(C)]
@@ -156,6 +162,9 @@ impl ViewportRenderer {
             compute_pipeline,
             source_texture: None,
             compute_output: None,
+            ping_a: None,
+            ping_b: None,
+            temp_sharpen: None,
         }
     }
 
@@ -273,6 +282,9 @@ impl ViewportRenderer {
             compute_pipeline,
             source_texture: None,
             compute_output: None,
+            ping_a: None,
+            ping_b: None,
+            temp_sharpen: None,
         }
     }
 
@@ -341,6 +353,26 @@ impl ViewportRenderer {
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         }));
+
+        // Create ping-pong textures for the full pipeline
+        let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+
+        self.ping_a = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Ping A"), size: extent, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float, usage, view_formats: &[],
+        }));
+        self.ping_b = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Ping B"), size: extent, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float, usage, view_formats: &[],
+        }));
+        self.temp_sharpen = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Temp Sharpen"), size: extent, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float, usage, view_formats: &[],
+        }));
     }
 
     /// Dispatch the exposure compute shader and render the result to the target.
@@ -407,6 +439,101 @@ impl ViewportRenderer {
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.1,
+                            g: 0.1,
+                            b: 0.1,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(&self.render_pipeline);
+            render_pass.set_bind_group(0, &bind_group, &[]);
+            render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            render_pass.draw_indexed(0..6, 0, 0..1);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Dispatch the full 12-pass compute pipeline and render the result.
+    ///
+    /// This is the primary render path. It:
+    /// 1. Dispatches all active passes in order (WB, Exposure, Curves, ...)
+    /// 2. Ping-pongs between two intermediate textures
+    /// 3. Renders the final result to the surface target
+    pub fn render_with_pipeline(
+        &self,
+        target: &wgpu::TextureView,
+        stack: &AdjustmentStack,
+    ) {
+        let source = self.source_texture.as_ref().expect("No source image uploaded");
+        let ping_a = self.ping_a.as_ref().expect("No ping_a texture");
+        let ping_b = self.ping_b.as_ref().expect("No ping_b texture");
+        let temp = self.temp_sharpen.as_ref().expect("No temp_sharpen texture");
+
+        let width = source.width();
+        let height = source.height();
+
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_a_view = ping_a.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_b_view = ping_b.create_view(&wgpu::TextureViewDescriptor::default());
+        let temp_view = temp.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Full Pipeline Encoder"),
+        });
+
+        let output = self.compute_pipeline.dispatch_full_pipeline(
+            &self.device,
+            &mut encoder,
+            &source_view,
+            &ping_a_view,
+            &ping_b_view,
+            &temp_view,
+            stack,
+            &self.queue,
+            width,
+            height,
+        );
+
+        // Determine which texture to render from
+        let render_source = match output {
+            PipelineOutput::Passthrough => source,
+            PipelineOutput::PingA => ping_a,
+            PipelineOutput::PingB => ping_b,
+        };
+
+        let render_view = render_source.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&render_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+            label: Some("pipeline_render_bind_group"),
+        });
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Pipeline Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
