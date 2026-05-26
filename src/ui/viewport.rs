@@ -1,6 +1,8 @@
 use egui::{TextureHandle, Rect, Pos2, Vec2, Color32, Sense, Mesh};
 use crate::data::document::{Document, AdjustmentStack};
 use crate::engine::adjustments::{apply_adjustments, adjustment_hash};
+use crate::viewport::renderer::ViewportRenderer;
+use crate::gpu::GpuContext;
 
 pub struct ViewportPanel {
     original_texture: Option<TextureHandle>,
@@ -11,6 +13,10 @@ pub struct ViewportPanel {
     pan: Vec2,
     dragging: bool,
     mouse_img_pos: Option<(u32, u32)>,
+    /// Lazy-initialized GPU renderer for compute pipeline path.
+    gpu_renderer: Option<ViewportRenderer>,
+    /// Track whether the GPU renderer has the current source image uploaded.
+    gpu_source_ptr: usize,
 }
 
 impl ViewportPanel {
@@ -24,6 +30,8 @@ impl ViewportPanel {
             pan: Vec2::ZERO,
             dragging: false,
             mouse_img_pos: None,
+            gpu_renderer: None,
+            gpu_source_ptr: 0,
         }
     }
 
@@ -31,11 +39,69 @@ impl ViewportPanel {
         self.zoom * 100.0
     }
 
+    /// GPU compute path: lazily init renderer, upload image, run pipeline, read back pixels.
+    /// Uses Option::take/replace to work around borrow checker for &mut self methods.
+    fn compute_gpu(
+        gpu_renderer: &mut Option<ViewportRenderer>,
+        gpu_source_ptr: &mut usize,
+        data: &[u8],
+        data_ptr: usize,
+        width: u32,
+        height: u32,
+        adj_stack: &AdjustmentStack,
+    ) -> Vec<u8> {
+        // Lazy-init GPU renderer
+        if gpu_renderer.is_none() {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .and_then(|rt| rt.block_on(async {
+                    let ctx = GpuContext::new().await;
+                    Ok(ViewportRenderer::from_context(
+                        &ctx,
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    ))
+                })) {
+                Ok(renderer) => {
+                    *gpu_renderer = Some(renderer);
+                    *gpu_source_ptr = 0; // force upload
+                }
+                Err(e) => {
+                    tracing::warn!("GPU init failed ({}), falling back to CPU", e);
+                    return apply_adjustments(data, width, height, adj_stack);
+                }
+            }
+        }
+
+        // Take ownership to get &mut access for upload and render
+        let mut renderer = gpu_renderer.take().unwrap();
+
+        // Upload source image if it changed
+        if *gpu_source_ptr != data_ptr {
+            renderer.upload_source_image(data, width, height);
+            *gpu_source_ptr = data_ptr;
+        }
+
+        // Run full GPU pipeline and read back pixels
+        let pixels = renderer.render_and_readback(adj_stack);
+
+        // Put the renderer back
+        *gpu_renderer = Some(renderer);
+
+        if pixels.is_empty() {
+            tracing::warn!("GPU readback returned empty, falling back to CPU");
+            apply_adjustments(data, width, height, adj_stack)
+        } else {
+            pixels
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         document: Option<&Document>,
         adj_stack: &AdjustmentStack,
+        use_gpu: bool,
     ) {
         let Some(doc) = document else {
             ui.centered_and_justified(|ui| {
@@ -46,7 +112,6 @@ impl ViewportPanel {
 
         let data = doc.image_data();
         let data_ptr = data.as_ptr() as usize;
-        let adj_hash = adjustment_hash(adj_stack);
 
         // Load original texture on new image
         if self.last_data_ptr != data_ptr || self.original_texture.is_none() {
@@ -67,9 +132,23 @@ impl ViewportPanel {
             self.pan = Vec2::ZERO;
         }
 
-        // Recompute processed image when adjustments change
-        if self.last_adj_hash != adj_hash || self.processed_texture.is_none() {
-            let processed = apply_adjustments(data, doc.width(), doc.height(), adj_stack);
+        // Recompute processed image when adjustments change or render path switches
+        let combined_hash = adjustment_hash(adj_stack).wrapping_add(use_gpu as u64);
+        if self.last_adj_hash != combined_hash || self.processed_texture.is_none() {
+            let processed = if use_gpu {
+                Self::compute_gpu(
+                    &mut self.gpu_renderer,
+                    &mut self.gpu_source_ptr,
+                    data,
+                    data_ptr,
+                    doc.width(),
+                    doc.height(),
+                    adj_stack,
+                )
+            } else {
+                apply_adjustments(data, doc.width(), doc.height(), adj_stack)
+            };
+
             let color_image = egui::ColorImage::from_rgba_unmultiplied(
                 [doc.width() as usize, doc.height() as usize],
                 &processed,
@@ -80,7 +159,7 @@ impl ViewportPanel {
                 egui::TextureOptions::LINEAR,
             );
             self.processed_texture = Some(texture);
-            self.last_adj_hash = adj_hash;
+            self.last_adj_hash = combined_hash;
         }
 
         let texture = self.processed_texture.as_ref().unwrap();
@@ -193,6 +272,18 @@ impl ViewportPanel {
         egui::TopBottomPanel::bottom("viewport_status").show_inside(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
+                // Render path indicator
+                let (label, color) = if use_gpu {
+                    ("GPU", Color32::from_rgb(0x4a, 0xd9, 0x4a))
+                } else {
+                    ("CPU", Color32::from_rgb(0xd9, 0x90, 0x4a))
+                };
+                ui.label(
+                    egui::RichText::new(format!("[{}]", label))
+                        .size(11.0)
+                        .color(color)
+                );
+                ui.separator();
                 // Image dimensions
                 ui.label(
                     egui::RichText::new(format!("{}×{}", doc.width(), doc.height()))

@@ -22,6 +22,10 @@ pub struct ViewportRenderer {
     ping_b: Option<wgpu::Texture>,
     // Temporary texture for separable sharpen (rgba16float)
     temp_sharpen: Option<wgpu::Texture>,
+    // CPU readback output texture (rgba8unorm, rendered from final pipeline result)
+    output_texture_rgba8: Option<wgpu::Texture>,
+    // Staging buffer for GPU→CPU readback
+    staging_buffer: Option<wgpu::Buffer>,
 }
 
 #[repr(C)]
@@ -165,6 +169,8 @@ impl ViewportRenderer {
             ping_a: None,
             ping_b: None,
             temp_sharpen: None,
+            output_texture_rgba8: None,
+            staging_buffer: None,
         }
     }
 
@@ -285,6 +291,8 @@ impl ViewportRenderer {
             ping_a: None,
             ping_b: None,
             temp_sharpen: None,
+            output_texture_rgba8: None,
+            staging_buffer: None,
         }
     }
 
@@ -372,6 +380,29 @@ impl ViewportRenderer {
             label: Some("Temp Sharpen"), size: extent, mip_level_count: 1,
             sample_count: 1, dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float, usage, view_formats: &[],
+        }));
+
+        // RGBA8 output texture for CPU readback (render target from final pipeline result)
+        self.output_texture_rgba8 = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("CPU Readback Output"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        }));
+
+        // Staging buffer for GPU→CPU readback
+        let bytes_per_row = 4 * width;
+        let padded_bytes_per_row = (bytes_per_row + 255) & !255;
+        let buffer_size = (padded_bytes_per_row * height) as u64;
+        self.staging_buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Readback Staging Buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         }));
     }
 
@@ -561,6 +592,150 @@ impl ViewportRenderer {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Run the full compute pipeline and read back the result as RGBA8 bytes (CPU).
+    ///
+    /// This is the GPU→CPU bridge: dispatches all active compute passes,
+    /// renders the final result to an RGBA8 texture, copies to a staging
+    /// buffer, and maps it for CPU readback. Returns RGBA pixel bytes.
+    pub fn render_and_readback(
+        &self,
+        stack: &AdjustmentStack,
+    ) -> Vec<u8> {
+        let source = self.source_texture.as_ref().expect("No source image");
+        let ping_a = self.ping_a.as_ref().expect("No ping_a");
+        let ping_b = self.ping_b.as_ref().expect("No ping_b");
+        let temp = self.temp_sharpen.as_ref().expect("No temp_sharpen");
+        let output_rgba8 = self.output_texture_rgba8.as_ref().expect("No output_texture_rgba8");
+        let staging = self.staging_buffer.as_ref().expect("No staging_buffer");
+
+        let width = source.width();
+        let height = source.height();
+
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_a_view = ping_a.create_view(&wgpu::TextureViewDescriptor::default());
+        let ping_b_view = ping_b.create_view(&wgpu::TextureViewDescriptor::default());
+        let temp_view = temp.create_view(&wgpu::TextureViewDescriptor::default());
+        let output_view = output_rgba8.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Readback Pipeline Encoder"),
+        });
+
+        // Dispatch the full compute pipeline (ping-pong between A/B)
+        let pipeline_output = self.compute_pipeline.dispatch_full_pipeline(
+            &self.device,
+            &mut encoder,
+            &source_view,
+            &ping_a_view,
+            &ping_b_view,
+            &temp_view,
+            stack,
+            &self.queue,
+            width,
+            height,
+        );
+
+        // Determine which texture holds the final result
+        let result_texture = match pipeline_output {
+            PipelineOutput::Passthrough => source,
+            PipelineOutput::PingA => ping_a,
+            PipelineOutput::PingB => ping_b,
+        };
+
+        // Render the result to the RGBA8 output texture
+        let result_view = result_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&result_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+            label: Some("readback_render_bind_group"),
+        });
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Readback Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(&self.render_pipeline);
+            render_pass.set_bind_group(0, &bind_group, &[]);
+            render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            render_pass.draw_indexed(0..6, 0, 0..1);
+        }
+
+        // Copy from RGBA8 output texture to staging buffer
+        let bytes_per_row = 4 * width;
+        let padded_bytes_per_row = (bytes_per_row + 255) & !255;
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: output_rgba8,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        // Map the staging buffer and read back pixels
+        let buffer_slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+
+        // Spin-wait for the mapping to complete
+        self.device.poll(wgpu::Maintain::Wait);
+
+        if rx.recv().ok().and_then(|r| r.ok()).is_some() {
+            let data = buffer_slice.get_mapped_range();
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+            for row in 0..height {
+                let row_start = (row * padded_bytes_per_row) as usize;
+                let row_end = row_start + (bytes_per_row as usize);
+                pixels.extend_from_slice(&data[row_start..row_end]);
+            }
+            drop(data);
+            staging.unmap();
+            pixels
+        } else {
+            staging.unmap();
+            Vec::new()
+        }
     }
 
     // --- Legacy API (kept for backward compatibility) ---

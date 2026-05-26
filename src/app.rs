@@ -20,6 +20,8 @@ pub struct App {
     toolbar_panel: toolbar::ToolbarPanel,
     load_rx: Option<mpsc::Receiver<LoadedMessage>>,
     loading: bool,
+    /// When true, viewport renders via GPU compute pipeline; when false, CPU fallback.
+    use_gpu: bool,
 }
 
 impl App {
@@ -122,6 +124,7 @@ impl App {
             toolbar_panel: toolbar::ToolbarPanel::new(),
             load_rx: None,
             loading: false,
+            use_gpu: true,
         }
     }
 }
@@ -185,6 +188,14 @@ impl eframe::App for App {
             }
         });
 
+        // Toggle GPU/CPU with 'G' key
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::G) && !i.modifiers.any() {
+                self.use_gpu = !self.use_gpu;
+                tracing::info!("Render path: {}", if self.use_gpu { "GPU" } else { "CPU" });
+            }
+        });
+
         // Dock layout
         egui_dock::DockArea::new(&mut self.dock_state)
             .style(egui_dock::Style::from_egui(ctx.style().as_ref()))
@@ -195,6 +206,7 @@ impl eframe::App for App {
                 histogram_panel: &mut self.histogram_panel,
                 presets_panel: &mut self.presets_panel,
                 loading: self.loading,
+                use_gpu: self.use_gpu,
             });
     }
 }
@@ -206,6 +218,7 @@ struct TabViewerImpl<'a> {
     histogram_panel: &'a mut histogram::HistogramPanel,
     presets_panel: &'a mut presets::PresetsPanel,
     loading: bool,
+    use_gpu: bool,
 }
 
 impl<'a> TabViewer for TabViewerImpl<'a> {
@@ -222,7 +235,7 @@ impl<'a> TabViewer for TabViewerImpl<'a> {
                 let adj = self.document.as_ref()
                     .map(|d| d.adjustment_stack())
                     .unwrap_or(&default_adj);
-                self.viewport_panel.show(ui, self.document.as_ref(), adj);
+                self.viewport_panel.show(ui, self.document.as_ref(), adj, self.use_gpu);
             }
             "调整" => {
                 if let Some(doc) = self.document {
