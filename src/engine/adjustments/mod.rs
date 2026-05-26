@@ -2,12 +2,14 @@ pub mod exposure;
 pub mod white_balance;
 pub mod curves;
 pub mod hsl;
+pub mod color_grading;
 
 use crate::data::document::AdjustmentStack;
 use crate::engine::pipeline::AdjustmentPipeline;
 use self::exposure::ExposureNode;
 use self::white_balance::WhiteBalanceNode;
 use self::hsl::HslNode;
+use self::color_grading::ColorGradingNode;
 
 /// Apply the full adjustment stack to RGBA image data (CPU-based).
 /// Returns a new RGBA buffer. The input is not modified.
@@ -34,6 +36,14 @@ pub fn apply_adjustments(
     }
     if let Some(ref hsl) = stack.hsl {
         pipeline.add_node(Box::new(HslNode::new(hsl.hue, hsl.saturation, hsl.luminance)));
+    }
+    if let Some(ref cg) = stack.color_grading {
+        pipeline.add_node(Box::new(ColorGradingNode::new(
+            cg.shadows_hue, cg.shadows_saturation,
+            cg.midtones_hue, cg.midtones_saturation,
+            cg.highlights_hue, cg.highlights_saturation,
+            cg.balance,
+        )));
     }
 
     let _ = (width, height);
@@ -69,6 +79,15 @@ pub fn adjustment_hash(stack: &AdjustmentStack) -> u64 {
             hash_f32!(hsl.saturation[i]);
             hash_f32!(hsl.luminance[i]);
         }
+    }
+    if let Some(ref cg) = stack.color_grading {
+        hash_f32!(cg.shadows_hue);
+        hash_f32!(cg.shadows_saturation);
+        hash_f32!(cg.midtones_hue);
+        hash_f32!(cg.midtones_saturation);
+        hash_f32!(cg.highlights_hue);
+        hash_f32!(cg.highlights_saturation);
+        hash_f32!(cg.balance);
     }
 
     h

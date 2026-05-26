@@ -82,6 +82,30 @@ impl AdjustmentsPanel {
                 ui.add_space(2.0);
             }
         });
+
+        ui.add_space(8.0);
+
+        // Color Grading
+        ui.collapsing(egui::RichText::new("色彩分级").strong(), |ui| {
+            let cg = stack.color_grading.get_or_insert(Default::default());
+
+            ui.label(egui::RichText::new("阴影").size(12.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+            slider_row(ui, "色相", &mut cg.shadows_hue, 0.0..=360.0, Format::Int);
+            slider_row(ui, "饱和度", &mut cg.shadows_saturation, 0.0..=100.0, Format::Int);
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("中间调").size(12.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+            slider_row(ui, "色相", &mut cg.midtones_hue, 0.0..=360.0, Format::Int);
+            slider_row(ui, "饱和度", &mut cg.midtones_saturation, 0.0..=100.0, Format::Int);
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("高光").size(12.0).color(Color32::from_rgb(0x88, 0x88, 0x88)));
+            slider_row(ui, "色相", &mut cg.highlights_hue, 0.0..=360.0, Format::Int);
+            slider_row(ui, "饱和度", &mut cg.highlights_saturation, 0.0..=100.0, Format::Int);
+
+            ui.add_space(4.0);
+            slider_row(ui, "平衡", &mut cg.balance, -100.0..=100.0, Format::Int);
+        });
     }
 }
 

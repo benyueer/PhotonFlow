@@ -29,6 +29,7 @@ pub struct AdjustmentStack {
     pub exposure: Option<Exposure>,
     pub curves: Option<Curves>,
     pub hsl: Option<Hsl>,
+    pub color_grading: Option<ColorGrading>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -72,12 +73,24 @@ impl Default for Hsl {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ColorGrading {
+    pub shadows_hue: f32,           // 0-360
+    pub shadows_saturation: f32,    // 0-100
+    pub midtones_hue: f32,          // 0-360
+    pub midtones_saturation: f32,   // 0-100
+    pub highlights_hue: f32,        // 0-360
+    pub highlights_saturation: f32, // 0-100
+    pub balance: f32,               // -100 to 100
+}
+
 impl AdjustmentStack {
     pub fn is_empty(&self) -> bool {
         self.white_balance.is_none()
             && self.exposure.is_none()
             && self.curves.is_none()
             && self.hsl.is_none()
+            && self.color_grading.is_none()
     }
 
     pub fn len(&self) -> usize {
@@ -86,6 +99,7 @@ impl AdjustmentStack {
         if self.exposure.is_some() { count += 1; }
         if self.curves.is_some() { count += 1; }
         if self.hsl.is_some() { count += 1; }
+        if self.color_grading.is_some() { count += 1; }
         count
     }
 
@@ -103,5 +117,9 @@ impl AdjustmentStack {
 
     pub fn set_hsl(&mut self, hsl: Hsl) {
         self.hsl = Some(hsl);
+    }
+
+    pub fn set_color_grading(&mut self, cg: ColorGrading) {
+        self.color_grading = Some(cg);
     }
 }
