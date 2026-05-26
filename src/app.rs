@@ -25,19 +25,78 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // Load Chinese font
         let mut fonts = egui::FontDefinitions::default();
-        if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\simhei.ttf") {
-            fonts.font_data.insert("SimHei".to_owned(), egui::FontData::from_owned(data).into());
-            fonts.families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "SimHei".to_owned());
-            fonts.families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("SimHei".to_owned());
+        let font_paths: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+        } else if cfg!(target_os = "windows") {
+            &[
+                "C:\\Windows\\Fonts\\simhei.ttf",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+            ]
+        } else {
+            &[
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ]
+        };
+        let mut loaded = false;
+        for path in font_paths {
+            if let Ok(data) = std::fs::read(path) {
+                fonts.font_data.insert("ChineseFont".to_owned(), egui::FontData::from_owned(data).into());
+                fonts.families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "ChineseFont".to_owned());
+                fonts.families
+                    .entry(egui::FontFamily::Monospace)
+                    .or_default()
+                    .push("ChineseFont".to_owned());
+                loaded = true;
+                break;
+            }
+        }
+        if !loaded {
+            tracing::warn!("Failed to load Chinese font from any known path");
         }
         cc.egui_ctx.set_fonts(fonts);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        // Custom Lightroom-style dark theme
+        let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = Some(egui::Color32::from_rgb(0xe0, 0xe0, 0xe0));
+        visuals.panel_fill = egui::Color32::from_rgb(0x1a, 0x1a, 0x1a);
+        visuals.window_fill = egui::Color32::from_rgb(0x23, 0x23, 0x23);
+        visuals.faint_bg_color = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
+        visuals.extreme_bg_color = egui::Color32::from_rgb(0x15, 0x15, 0x15);
+        visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x23, 0x23, 0x23);
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x3a, 0x3a, 0x3a));
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(2);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x2a, 0x2a, 0x2a);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x88, 0x88, 0x88));
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(2);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x3a, 0x3a, 0x3a);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0xe0, 0xe0, 0xe0));
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x4a, 0x4a, 0x4a));
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(2);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0xff, 0xff, 0xff));
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x4a, 0x90, 0xd9));
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(2);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(0x4a, 0x90, 0xd9);
+        visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x6a, 0xb0, 0xf9));
+        visuals.slider_trailing_fill = true;
+        cc.egui_ctx.set_visuals(visuals);
+
+        let mut style = (*cc.egui_ctx.style()).clone();
+        style.spacing.item_spacing = egui::Vec2::new(8.0, 4.0);
+        style.spacing.button_padding = egui::Vec2::new(6.0, 4.0);
+        style.spacing.indent = 16.0;
+        style.spacing.interact_size.y = 20.0;
+        cc.egui_ctx.set_style(style);
 
         let mut dock_state = DockState::new(vec!["视口".to_string()]);
 
