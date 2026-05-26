@@ -3,6 +3,10 @@ pub mod white_balance;
 pub mod curves;
 pub mod hsl;
 pub mod color_grading;
+pub mod vignette;
+pub mod grain;
+pub mod sharpen;
+pub mod denoise;
 
 use crate::data::document::AdjustmentStack;
 use crate::engine::pipeline::AdjustmentPipeline;
@@ -10,6 +14,10 @@ use self::exposure::ExposureNode;
 use self::white_balance::WhiteBalanceNode;
 use self::hsl::HslNode;
 use self::color_grading::ColorGradingNode;
+use self::vignette::VignetteNode;
+use self::grain::GrainNode;
+use self::sharpen::SharpenNode;
+use self::denoise::DenoiseNode;
 
 /// Apply the full adjustment stack to RGBA image data (CPU-based).
 /// Returns a new RGBA buffer. The input is not modified.
@@ -44,6 +52,18 @@ pub fn apply_adjustments(
             cg.highlights_hue, cg.highlights_saturation,
             cg.balance,
         )));
+    }
+    if let Some(ref v) = stack.vignette {
+        pipeline.add_node(Box::new(VignetteNode::new(v.amount, v.midpoint, v.roundness, v.feather)));
+    }
+    if let Some(ref g) = stack.grain {
+        pipeline.add_node(Box::new(GrainNode::new(g.amount, g.size, g.roughness)));
+    }
+    if let Some(ref s) = stack.sharpen {
+        pipeline.add_node(Box::new(SharpenNode::new(s.amount, s.radius, s.detail)));
+    }
+    if let Some(ref d) = stack.denoise {
+        pipeline.add_node(Box::new(DenoiseNode::new(d.luminance, d.color, d.detail)));
     }
 
     let _ = (width, height);
@@ -88,6 +108,27 @@ pub fn adjustment_hash(stack: &AdjustmentStack) -> u64 {
         hash_f32!(cg.highlights_hue);
         hash_f32!(cg.highlights_saturation);
         hash_f32!(cg.balance);
+    }
+    if let Some(ref v) = stack.vignette {
+        hash_f32!(v.amount);
+        hash_f32!(v.midpoint);
+        hash_f32!(v.roundness);
+        hash_f32!(v.feather);
+    }
+    if let Some(ref g) = stack.grain {
+        hash_f32!(g.amount);
+        hash_f32!(g.size);
+        hash_f32!(g.roughness);
+    }
+    if let Some(ref s) = stack.sharpen {
+        hash_f32!(s.amount);
+        hash_f32!(s.radius);
+        hash_f32!(s.detail);
+    }
+    if let Some(ref d) = stack.denoise {
+        hash_f32!(d.luminance);
+        hash_f32!(d.color);
+        hash_f32!(d.detail);
     }
 
     h

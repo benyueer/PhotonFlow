@@ -106,6 +106,47 @@ impl AdjustmentsPanel {
             ui.add_space(4.0);
             slider_row(ui, "平衡", &mut cg.balance, -100.0..=100.0, Format::Int);
         });
+
+        ui.add_space(8.0);
+
+        // Vignette
+        ui.collapsing(egui::RichText::new("暗角").strong(), |ui| {
+            let v = stack.vignette.get_or_insert(Default::default());
+            slider_row(ui, "数量", &mut v.amount, -100.0..=100.0, Format::Int);
+            slider_row(ui, "中点", &mut v.midpoint, 0.0..=100.0, Format::Int);
+            slider_row(ui, "圆度", &mut v.roundness, -100.0..=100.0, Format::Int);
+            slider_row(ui, "羽化", &mut v.feather, 0.0..=100.0, Format::Int);
+        });
+
+        ui.add_space(8.0);
+
+        // Grain
+        ui.collapsing(egui::RichText::new("颗粒").strong(), |ui| {
+            let g = stack.grain.get_or_insert(Default::default());
+            slider_row(ui, "数量", &mut g.amount, 0.0..=100.0, Format::Int);
+            slider_row(ui, "大小", &mut g.size, 0.0..=100.0, Format::Int);
+            slider_row(ui, "粗糙度", &mut g.roughness, 0.0..=100.0, Format::Int);
+        });
+
+        ui.add_space(8.0);
+
+        // Sharpen
+        ui.collapsing(egui::RichText::new("锐化").strong(), |ui| {
+            let s = stack.sharpen.get_or_insert(Default::default());
+            slider_row(ui, "数量", &mut s.amount, 0.0..=150.0, Format::Int);
+            slider_row(ui, "半径", &mut s.radius, 0.1..=3.0, Format::OneDecimal);
+            slider_row(ui, "细节", &mut s.detail, 0.0..=100.0, Format::Int);
+        });
+
+        ui.add_space(8.0);
+
+        // Denoise
+        ui.collapsing(egui::RichText::new("降噪").strong(), |ui| {
+            let d = stack.denoise.get_or_insert(Default::default());
+            slider_row(ui, "明度", &mut d.luminance, 0.0..=100.0, Format::Int);
+            slider_row(ui, "色彩", &mut d.color, 0.0..=100.0, Format::Int);
+            slider_row(ui, "细节", &mut d.detail, 0.0..=100.0, Format::Int);
+        });
     }
 }
 

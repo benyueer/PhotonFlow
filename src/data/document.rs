@@ -30,6 +30,10 @@ pub struct AdjustmentStack {
     pub curves: Option<Curves>,
     pub hsl: Option<Hsl>,
     pub color_grading: Option<ColorGrading>,
+    pub vignette: Option<Vignette>,
+    pub grain: Option<Grain>,
+    pub sharpen: Option<Sharpen>,
+    pub denoise: Option<Denoise>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,6 +88,35 @@ pub struct ColorGrading {
     pub balance: f32,               // -100 to 100
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Vignette {
+    pub amount: f32,    // -100 to 100 (negative=darken, positive=lighten)
+    pub midpoint: f32,  // 0-100
+    pub roundness: f32, // -100 to 100
+    pub feather: f32,   // 0-100
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Grain {
+    pub amount: f32,     // 0-100
+    pub size: f32,       // 0-100
+    pub roughness: f32,  // 0-100
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Sharpen {
+    pub amount: f32,  // 0-150
+    pub radius: f32,  // 0.1-3.0
+    pub detail: f32,  // 0-100
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Denoise {
+    pub luminance: f32,  // 0-100
+    pub color: f32,      // 0-100
+    pub detail: f32,     // 0-100
+}
+
 impl AdjustmentStack {
     pub fn is_empty(&self) -> bool {
         self.white_balance.is_none()
@@ -91,6 +124,10 @@ impl AdjustmentStack {
             && self.curves.is_none()
             && self.hsl.is_none()
             && self.color_grading.is_none()
+            && self.vignette.is_none()
+            && self.grain.is_none()
+            && self.sharpen.is_none()
+            && self.denoise.is_none()
     }
 
     pub fn len(&self) -> usize {
@@ -100,6 +137,10 @@ impl AdjustmentStack {
         if self.curves.is_some() { count += 1; }
         if self.hsl.is_some() { count += 1; }
         if self.color_grading.is_some() { count += 1; }
+        if self.vignette.is_some() { count += 1; }
+        if self.grain.is_some() { count += 1; }
+        if self.sharpen.is_some() { count += 1; }
+        if self.denoise.is_some() { count += 1; }
         count
     }
 
@@ -121,5 +162,21 @@ impl AdjustmentStack {
 
     pub fn set_color_grading(&mut self, cg: ColorGrading) {
         self.color_grading = Some(cg);
+    }
+
+    pub fn set_vignette(&mut self, v: Vignette) {
+        self.vignette = Some(v);
+    }
+
+    pub fn set_grain(&mut self, g: Grain) {
+        self.grain = Some(g);
+    }
+
+    pub fn set_sharpen(&mut self, s: Sharpen) {
+        self.sharpen = Some(s);
+    }
+
+    pub fn set_denoise(&mut self, d: Denoise) {
+        self.denoise = Some(d);
     }
 }
