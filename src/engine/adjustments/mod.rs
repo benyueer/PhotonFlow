@@ -8,6 +8,7 @@ pub mod grain;
 pub mod sharpen;
 pub mod denoise;
 pub mod lut;
+pub mod tone_map;
 
 use crate::data::document::AdjustmentStack;
 use crate::engine::pipeline::AdjustmentPipeline;
@@ -20,6 +21,7 @@ use self::grain::GrainNode;
 use self::sharpen::SharpenNode;
 use self::denoise::DenoiseNode;
 use self::lut::LutNode;
+use self::tone_map::{ToneMapNode, ToneMapMethod};
 
 /// Apply the full adjustment stack to RGBA image data (CPU-based).
 /// Returns a new RGBA buffer. The input is not modified.
@@ -72,6 +74,9 @@ pub fn apply_adjustments(
             pipeline.add_node(Box::new(LutNode::new(lut_data.clone(), lut_adj.intensity)));
         }
     }
+
+    // Tone mapping is always last in the pipeline
+    pipeline.add_node(Box::new(ToneMapNode::new(ToneMapMethod::Aces)));
 
     let _ = (width, height);
     pipeline.execute(rgba)

@@ -27,6 +27,9 @@ rayon = "1.10"
 # File dialog
 rfd = "0.15"
 
+# Color management
+lcms2 = "6"
+
 # Utilities
 anyhow = "1"
 dirs = "5"
