@@ -7,6 +7,14 @@ struct ToneMapParams {
 @group(0) @binding(1) var output_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> params: ToneMapParams;
 
+fn linear_to_srgb(lin: vec3<f32>) -> vec3<f32> {
+    return select(
+        vec3<f32>(1.055) * pow(lin, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+        lin * vec3<f32>(12.92),
+        lin <= vec3<f32>(0.0031308)
+    );
+}
+
 fn aces(x: f32) -> f32 {
     let a = 2.51;
     let b = 0.03;
@@ -33,5 +41,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         color = vec3<f32>(reinhard(color.r), reinhard(color.g), reinhard(color.b));
     }
 
-    textureStore(output_tex, vec2<i32>(gid.xy), vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    // Encode to sRGB for display — the render pass samples this texture directly
+    color = linear_to_srgb(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)));
+    textureStore(output_tex, vec2<i32>(gid.xy), vec4<f32>(color, 1.0));
 }

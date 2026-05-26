@@ -31,7 +31,7 @@ struct ExposureParams {
     shadows: f32,       // -100 to 100
     whites: f32,        // -100 to 100
     blacks: f32,        // -100 to 100
-    _pad0: f32,
+    needs_srgb_decode: f32,  // 1.0 = input is sRGB, decode to linear; 0.0 = already linear
     _pad1: f32,
 }
 
@@ -53,7 +53,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let coords = vec2<i32>(i32(gid.x), i32(gid.y));
     let srgba = textureLoad(input_tex, coords, 0);
-    var color = srgb_to_linear(srgba.rgb);
+    // Decode sRGB only when this is the first pass reading from the sRGB source.
+    // When a prior pass (e.g. white balance) already decoded, values are linear.
+    var color = select(srgba.rgb, srgb_to_linear(srgba.rgb), params.needs_srgb_decode > 0.5);
     let alpha = srgba.a;
 
     // Apply exposure (EV stops)

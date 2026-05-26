@@ -4,6 +4,7 @@ pub mod shaders;
 pub mod pipeline;
 pub mod tile_gpu;
 pub mod scheduler;
+pub mod histogram;
 
 /// Shared GPU context. Created once at startup.
 pub struct GpuContext {

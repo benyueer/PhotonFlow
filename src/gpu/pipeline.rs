@@ -1674,9 +1674,12 @@ impl GpuComputePipeline {
             match pass_idx {
                 0 => { // Exposure
                     if let Some(ref exp) = stack.exposure {
+                        // When Exposure is the first pass, input is sRGB and needs decode.
+                        // When a prior pass (WB) already decoded, input is linear.
+                        let needs_srgb_decode: f32 = if first { 1.0 } else { 0.0 };
                         let params: [f32; 8] = [
                             exp.exposure, exp.contrast, exp.highlights,
-                            exp.shadows, exp.whites, exp.blacks, 0.0, 0.0,
+                            exp.shadows, exp.whites, exp.blacks, needs_srgb_decode, 0.0,
                         ];
                         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&params));
                     }

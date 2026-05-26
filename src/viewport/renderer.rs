@@ -394,9 +394,10 @@ impl ViewportRenderer {
         let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
 
         // Write exposure params to uniform buffer
-        // Layout: [exposure, contrast, highlights, shadows, whites, blacks, pad, pad]
+        // Layout: [exposure, contrast, highlights, shadows, whites, blacks, needs_srgb_decode, pad]
         let mut uniform_data = [0.0f32; 8];
         uniform_data[..6].copy_from_slice(&exposure_params);
+        uniform_data[6] = 1.0; // reading directly from sRGB source texture
         let uniform_bytes = bytemuck::cast_slice::<f32, u8>(&uniform_data);
         self.queue.write_buffer(
             self.compute_pipeline.uniform_buffer(),
