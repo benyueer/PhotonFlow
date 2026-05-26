@@ -1,4 +1,6 @@
 use wgpu::util::DeviceExt;
+use crate::gpu::GpuContext;
+use crate::gpu::pipeline::GpuComputePipeline;
 
 pub struct ViewportRenderer {
     device: wgpu::Device,
@@ -7,7 +9,13 @@ pub struct ViewportRenderer {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     texture_bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,  // Cached: create once, reuse every frame
+    sampler: wgpu::Sampler,
+    // GPU compute pipeline for adjustments
+    compute_pipeline: GpuComputePipeline,
+    // Persistent source texture (uploaded once per image load)
+    source_texture: Option<wgpu::Texture>,
+    // Compute output texture (rgba16float, written by compute shader)
+    compute_output: Option<wgpu::Texture>,
 }
 
 #[repr(C)]
@@ -134,6 +142,9 @@ impl ViewportRenderer {
             ..Default::default()
         });
 
+        // Create the GPU compute pipeline (exposure shader)
+        let compute_pipeline = GpuComputePipeline::new(&device);
+
         Self {
             device,
             queue,
@@ -142,8 +153,289 @@ impl ViewportRenderer {
             index_buffer,
             texture_bind_group_layout,
             sampler,
+            compute_pipeline,
+            source_texture: None,
+            compute_output: None,
         }
     }
+
+    /// Create a new ViewportRenderer from an existing GpuContext (shared device/queue).
+    pub fn from_context(
+        ctx: &GpuContext,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = &ctx.device;
+        let queue = &ctx.queue;
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Tile Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tile.wgsl").into()),
+        });
+
+        let texture_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+            label: Some("texture_bind_group_layout"),
+        });
+
+        let render_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Render Pipeline Layout"),
+            bind_group_layouts: &[&texture_bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Render Pipeline"),
+            layout: Some(&render_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Vertex::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Vertex Buffer"),
+            contents: bytemuck::cast_slice(&VERTICES),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Index Buffer"),
+            contents: bytemuck::cast_slice(&INDICES),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let compute_pipeline = GpuComputePipeline::new(device);
+
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            render_pipeline,
+            vertex_buffer,
+            index_buffer,
+            texture_bind_group_layout,
+            sampler,
+            compute_pipeline,
+            source_texture: None,
+            compute_output: None,
+        }
+    }
+
+    /// Get a reference to the underlying device.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Get a reference to the underlying queue.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Upload source image data to a persistent GPU texture.
+    /// Call this once when a new image is loaded.
+    pub fn upload_source_image(&mut self, data: &[u8], width: u32, height: u32) {
+        // Create source texture (rgba8unorm sRGB, copy-dst for uploads)
+        self.source_texture = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Source Image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        }));
+
+        // Upload pixel data
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: self.source_texture.as_ref().unwrap(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        // Create compute output texture (rgba16float, writable by compute shader, readable by render)
+        self.compute_output = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Compute Output"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }));
+    }
+
+    /// Dispatch the exposure compute shader and render the result to the target.
+    ///
+    /// `target` - the surface texture view to render to
+    /// `exposure_params` - [exposure, contrast, highlights, shadows, whites, blacks]
+    pub fn render_with_exposure(
+        &self,
+        target: &wgpu::TextureView,
+        exposure_params: [f32; 6],
+    ) {
+        let source = self.source_texture.as_ref().expect("No source image uploaded");
+        let output = self.compute_output.as_ref().expect("No compute output texture");
+
+        let width = source.width();
+        let height = source.height();
+
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Write exposure params to uniform buffer
+        // Layout: [exposure, contrast, highlights, shadows, whites, blacks, pad, pad]
+        let mut uniform_data = [0.0f32; 8];
+        uniform_data[..6].copy_from_slice(&exposure_params);
+        let uniform_bytes = bytemuck::cast_slice::<f32, u8>(&uniform_data);
+        self.queue.write_buffer(
+            self.compute_pipeline.uniform_buffer(),
+            0,
+            uniform_bytes,
+        );
+
+        // Create command encoder for both compute and render passes
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Compute + Render Encoder"),
+        });
+
+        // Dispatch compute: source -> compute_output
+        self.compute_pipeline.dispatch_exposure(
+            &self.device,
+            &mut encoder,
+            &source_view,
+            &output_view,
+            width,
+            height,
+        );
+
+        // Render: sample compute_output -> target
+        let render_texture_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&render_texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+            label: Some("render_bind_group"),
+        });
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Render Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.1,
+                            g: 0.1,
+                            b: 0.1,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            render_pass.set_pipeline(&self.render_pipeline);
+            render_pass.set_bind_group(0, &bind_group, &[]);
+            render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            render_pass.draw_indexed(0..6, 0, 0..1);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    // --- Legacy API (kept for backward compatibility) ---
 
     pub fn create_tile_texture(&self, width: u32, height: u32) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {

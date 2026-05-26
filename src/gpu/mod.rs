@@ -1,5 +1,7 @@
 pub mod pool;
 pub mod staging;
+pub mod shaders;
+pub mod pipeline;
 
 /// Shared GPU context. Created once at startup.
 pub struct GpuContext {
