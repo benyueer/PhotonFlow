@@ -34,6 +34,7 @@ pub struct AdjustmentStack {
     pub grain: Option<Grain>,
     pub sharpen: Option<Sharpen>,
     pub denoise: Option<Denoise>,
+    pub lut: Option<LutAdjustment>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -117,6 +118,20 @@ pub struct Denoise {
     pub detail: f32,     // 0-100
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LutAdjustment {
+    pub path: Option<String>,  // Path to .cube file
+    pub intensity: f32,        // 0-100
+    #[serde(skip)]
+    pub lut_data: Option<Lut3D>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Lut3D {
+    pub size: usize,
+    pub data: Vec<[f32; 3]>, // size^3 entries, values 0.0-1.0
+}
+
 impl AdjustmentStack {
     pub fn is_empty(&self) -> bool {
         self.white_balance.is_none()
@@ -128,6 +143,7 @@ impl AdjustmentStack {
             && self.grain.is_none()
             && self.sharpen.is_none()
             && self.denoise.is_none()
+            && self.lut.is_none()
     }
 
     pub fn len(&self) -> usize {
@@ -141,6 +157,7 @@ impl AdjustmentStack {
         if self.grain.is_some() { count += 1; }
         if self.sharpen.is_some() { count += 1; }
         if self.denoise.is_some() { count += 1; }
+        if self.lut.is_some() { count += 1; }
         count
     }
 
@@ -178,5 +195,9 @@ impl AdjustmentStack {
 
     pub fn set_denoise(&mut self, d: Denoise) {
         self.denoise = Some(d);
+    }
+
+    pub fn set_lut(&mut self, lut: LutAdjustment) {
+        self.lut = Some(lut);
     }
 }

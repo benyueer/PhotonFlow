@@ -7,6 +7,7 @@ pub mod vignette;
 pub mod grain;
 pub mod sharpen;
 pub mod denoise;
+pub mod lut;
 
 use crate::data::document::AdjustmentStack;
 use crate::engine::pipeline::AdjustmentPipeline;
@@ -18,6 +19,7 @@ use self::vignette::VignetteNode;
 use self::grain::GrainNode;
 use self::sharpen::SharpenNode;
 use self::denoise::DenoiseNode;
+use self::lut::LutNode;
 
 /// Apply the full adjustment stack to RGBA image data (CPU-based).
 /// Returns a new RGBA buffer. The input is not modified.
@@ -64,6 +66,11 @@ pub fn apply_adjustments(
     }
     if let Some(ref d) = stack.denoise {
         pipeline.add_node(Box::new(DenoiseNode::new(d.luminance, d.color, d.detail)));
+    }
+    if let Some(ref lut_adj) = stack.lut {
+        if let Some(ref lut_data) = lut_adj.lut_data {
+            pipeline.add_node(Box::new(LutNode::new(lut_data.clone(), lut_adj.intensity)));
+        }
     }
 
     let _ = (width, height);
@@ -129,6 +136,15 @@ pub fn adjustment_hash(stack: &AdjustmentStack) -> u64 {
         hash_f32!(d.luminance);
         hash_f32!(d.color);
         hash_f32!(d.detail);
+    }
+    if let Some(ref lut_adj) = stack.lut {
+        hash_f32!(lut_adj.intensity);
+        if let Some(ref p) = lut_adj.path {
+            for byte in p.bytes() {
+                h ^= byte as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
     }
 
     h

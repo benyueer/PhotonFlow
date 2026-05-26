@@ -1,6 +1,6 @@
 use egui::{Ui, Color32};
 use std::ops::RangeInclusive;
-use crate::data::document::AdjustmentStack;
+use crate::data::document::{AdjustmentStack, Lut3D};
 
 pub struct AdjustmentsPanel;
 
@@ -146,6 +146,47 @@ impl AdjustmentsPanel {
             slider_row(ui, "明度", &mut d.luminance, 0.0..=100.0, Format::Int);
             slider_row(ui, "色彩", &mut d.color, 0.0..=100.0, Format::Int);
             slider_row(ui, "细节", &mut d.detail, 0.0..=100.0, Format::Int);
+        });
+
+        ui.add_space(8.0);
+
+        // LUT
+        ui.collapsing(egui::RichText::new("LUT").strong(), |ui| {
+            let lut = stack.lut.get_or_insert(Default::default());
+
+            // Show load button or loaded filename
+            ui.horizontal(|ui| {
+                if ui.button("加载 LUT 文件").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("LUT", &["cube"])
+                        .pick_file()
+                    {
+                        match Lut3D::load_cube(&path) {
+                            Ok(lut_data) => {
+                                lut.path = Some(path.to_string_lossy().to_string());
+                                lut.lut_data = Some(lut_data);
+                            }
+                            Err(e) => {
+                                eprintln!("Failed to load LUT: {}", e);
+                            }
+                        }
+                    }
+                }
+
+                if let Some(ref path) = lut.path {
+                    let filename = std::path::Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone());
+                    ui.label(
+                        egui::RichText::new(filename)
+                            .size(11.0)
+                            .color(Color32::from_rgb(0x88, 0x88, 0x88)),
+                    );
+                }
+            });
+
+            slider_row(ui, "强度", &mut lut.intensity, 0.0..=100.0, Format::Int);
         });
     }
 }
