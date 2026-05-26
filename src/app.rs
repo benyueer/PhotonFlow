@@ -141,7 +141,8 @@ impl eframe::App for App {
             let mut open = false;
             let mut save = false;
             let mut export = false;
-            self.toolbar_panel.show(ui, &mut open, &mut save, &mut export);
+            let zoom = self.viewport_panel.zoom_percent();
+            self.toolbar_panel.show(ui, &mut open, &mut save, &mut export, zoom);
 
             if open && !self.loading {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {

@@ -25,6 +25,10 @@ impl ViewportPanel {
         }
     }
 
+    pub fn zoom_percent(&self) -> f32 {
+        self.zoom * 100.0
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
